@@ -1,8 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ChatOpenAI } from '@langchain/openai';
 import { Command, INTERRUPT, isInterrupted } from '@langchain/langgraph';
-import { HumanMessage, AIMessage, BaseMessage } from '@langchain/core/messages';
+import { HumanMessage, AIMessage, AIMessageChunk, BaseMessage } from '@langchain/core/messages';
 import { eq, desc } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service';
 import { users, agentMemory } from '../db/schema';
@@ -11,7 +11,13 @@ import { StructuredData, RunContext } from './dto/structured-data.dto';
 import { ToolRegistry } from './tools/tool-registry.service';
 import { GuardrailsService } from './guardrails.service';
 import { SkillsService } from './skills.service';
-import { GraphService, InterruptValue } from './graph.service';
+import { OrchestratorService } from './orchestrator.service';
+import { InterruptValue } from './graph.service';
+
+export type AgentStreamEvent =
+  | { type: 'token'; text: string }
+  | { type: 'interrupt'; threadId: string; tool: string; args: Record<string, unknown> }
+  | { type: 'done'; structuredData?: StructuredData; finalReply: string };
 
 export interface ChatResult {
   reply: string;
@@ -20,6 +26,7 @@ export interface ChatResult {
 
 @Injectable()
 export class AgentService {
+  private readonly logger = new Logger(AgentService.name);
   private readonly proxyUrl: string;
   private readonly masterKey: string;
 
@@ -29,7 +36,7 @@ export class AgentService {
     private readonly toolRegistry: ToolRegistry,
     private readonly guardrails: GuardrailsService,
     private readonly skills: SkillsService,
-    private readonly graphService: GraphService,
+    private readonly orchestratorService: OrchestratorService,
   ) {
     this.proxyUrl = this.config.get<string>('LITELLM_PROXY_URL') ?? 'http://localhost:4000';
     this.masterKey = this.config.get<string>('LITELLM_MASTER_KEY') ?? 'sk-wordchord-local';
@@ -43,16 +50,21 @@ export class AgentService {
     });
   }
 
-  async chat(
+  /**
+   * Shared setup: loads user + memories, builds system prompt, registers tools,
+   * and compiles the orchestrator graph. Used by both chat() and streamChat().
+   */
+  private async buildSession(
     userId: string,
     messages: MessageDto[],
-    lang: 'en' | 'he' = 'en',
-    model: SupportedModel = 'claude-haiku-4-5',
-    threadId?: string,
-    resume?: boolean,
-  ): Promise<ChatResult> {
-    // 1. Load user info and persistent memories
-    const [user] = await this.db.db.select({ username: users.username }).from(users).where(eq(users.id, userId));
+    lang: 'en' | 'he',
+    model: SupportedModel,
+    skipSkillDetection = false,
+  ) {
+    const [user] = await this.db.db
+      .select({ username: users.username })
+      .from(users)
+      .where(eq(users.id, userId));
     const username = user?.username ?? 'there';
 
     const memories = await this.db.db
@@ -66,19 +78,12 @@ export class AgentService {
         ? `\nWhat you remember about ${username} from previous conversations:\n${memories.map(m => `- ${m.key}: ${m.value}`).join('\n')}\n`
         : '';
 
-    // 2. Extract current user message and run input guardrail
     const input = messages[messages.length - 1]?.content ?? '';
-    const isResume = !!(threadId && resume !== undefined);
+    const skillInjection = skipSkillDetection ? '' : await this.skills.detect(input);
+    const skillBlock = skillInjection
+      ? `\nFocused guidance for this request:\n${skillInjection}\n`
+      : '';
 
-    if (!isResume) {
-      this.guardrails.checkInput(input);
-    }
-
-    // 3. Detect matching skill and build injection block (skip on resume — no new user input)
-    const skillInjection = isResume ? '' : await this.skills.detect(input);
-    const skillBlock = skillInjection ? `\nFocused guidance for this request:\n${skillInjection}\n` : '';
-
-    // 4. System prompt
     const systemPrompt = `You are a friendly music assistant for WordChord, a chord notebook app. The user's name is ${username}.
 ${skillBlock}${memoriesBlock}
 You help manage their song library (list, view, create, update, delete, restore songs) and answer music questions about chords, keys, progressions, and theory from your own knowledge.
@@ -95,40 +100,60 @@ Formatting rules — follow these strictly:
 
 Language: ALWAYS respond in ${lang === 'he' ? 'Hebrew (עברית)' : 'English'}, regardless of what language the user writes in.`;
 
-    // 5. Build tools and graph
     const runContext: RunContext = {};
     const tools = this.toolRegistry.build(userId, runContext);
-    const graph = this.graphService.build(this.buildLlm(model), tools, systemPrompt);
+    const graph = this.orchestratorService.build(this.buildLlm(model), tools, systemPrompt);
 
-    // Each fresh conversation gets its own thread; interrupted threads reuse theirs
+    const historyMessages = messages.slice(0, -1).slice(-20);
+    const chatHistory: BaseMessage[] = historyMessages.map(m =>
+      m.role === 'user' ? new HumanMessage(m.content) : new AIMessage(m.content),
+    );
+
+    return { graph, runContext, chatHistory, input };
+  }
+
+  // ── Non-streaming chat (used for resume flow after HitL interrupt) ────────
+  async chat(
+    userId: string,
+    messages: MessageDto[],
+    lang: 'en' | 'he' = 'en',
+    model: SupportedModel = 'claude-haiku-4-5',
+    threadId?: string,
+    resume?: boolean,
+  ): Promise<ChatResult> {
+    const isResume = !!(threadId && resume !== undefined);
+
+    if (!isResume) {
+      this.guardrails.checkInput(messages[messages.length - 1]?.content ?? '');
+    }
+
+    const { graph, runContext, chatHistory, input } = await this.buildSession(
+      userId,
+      messages,
+      lang,
+      model,
+      isResume, // skip skill detection on resume — no new user input
+    );
+
     const activeThreadId = threadId ?? `${userId}-${Date.now()}`;
     const config = { configurable: { thread_id: activeThreadId }, recursionLimit: 25 };
 
-    // 6. Invoke graph — resume if thread is interrupted, otherwise start fresh
     let result: unknown;
-
-    if (threadId && resume !== undefined) {
-      // Resume a paused graph (user confirmed or cancelled the destructive action)
+    if (isResume) {
       result = await graph.invoke(new Command({ resume }), config);
     } else {
-      // Build message history — context management: keep last 20 messages max
-      const historyMessages = messages.slice(0, -1).slice(-20);
-      const chatHistory: BaseMessage[] = historyMessages.map(m =>
-        m.role === 'user' ? new HumanMessage(m.content) : new AIMessage(m.content),
-      );
       result = await graph.invoke(
         { messages: [...chatHistory, new HumanMessage(input)] },
         config,
       );
     }
 
-    // 7. Check if the graph paused at a destructive tool and needs confirmation
     if (isInterrupted(result)) {
       const iv = result[INTERRUPT][0].value as InterruptValue;
-      const confirmMsg = lang === 'he'
-        ? 'רגע לפני שמבצעים — האם אתה בטוח שברצונך למחוק שיר זה?'
-        : 'Just to confirm — are you sure you want to delete this song?';
-
+      const confirmMsg =
+        lang === 'he'
+          ? 'רגע לפני שמבצעים — האם אתה בטוח שברצונך למחוק שיר זה?'
+          : 'Just to confirm — are you sure you want to delete this song?';
       return {
         reply: confirmMsg,
         data: {
@@ -140,7 +165,6 @@ Language: ALWAYS respond in ${lang === 'he' ? 'Hebrew (עברית)' : 'English'}
       };
     }
 
-    // 8. Extract text from last AI message
     const state = result as { messages: BaseMessage[] };
     const lastMessage = state.messages.at(-1);
     const content = lastMessage?.content;
@@ -151,12 +175,105 @@ Language: ALWAYS respond in ${lang === 'he' ? 'Hebrew (עברית)' : 'English'}
           ? (content as Array<{ type: string; text: string }>).find(b => b.type === 'text')?.text ?? ''
           : '';
 
-    // 9. Output guardrail — sanitize before returning to client
     const toolCallCount = state.messages.filter(
       (m: { _getType?: () => string }) => m._getType?.() === 'tool',
     ).length;
     const reply = this.guardrails.checkOutput(rawReply, toolCallCount);
 
     return { reply, data: runContext.structuredData };
+  }
+
+  // ── Streaming chat — token-by-token via Server-Sent Events ───────────────
+  async *streamChat(
+    userId: string,
+    messages: MessageDto[],
+    lang: 'en' | 'he' = 'en',
+    model: SupportedModel = 'claude-haiku-4-5',
+  ): AsyncGenerator<AgentStreamEvent> {
+    this.guardrails.checkInput(messages[messages.length - 1]?.content ?? '');
+
+    const { graph, runContext, chatHistory, input } = await this.buildSession(
+      userId,
+      messages,
+      lang,
+      model,
+    );
+
+    const activeThreadId = `${userId}-${Date.now()}`;
+    const config = { configurable: { thread_id: activeThreadId }, recursionLimit: 25 };
+
+    let accumulatedText = '';
+    let inputTokens = 0;
+    let outputTokens = 0;
+
+    // streamEvents emits fine-grained lifecycle events from every node in the
+    // graph, including the library subgraph. We filter out classify node tokens
+    // (single word "library"/"theory") so only the agent's reply reaches the client.
+    const stream = graph.streamEvents(
+      { messages: [...chatHistory, new HumanMessage(input)] },
+      { version: 'v2' as const, ...config },
+    );
+
+    for await (const event of stream) {
+      const nodeName = (event.metadata as Record<string, unknown>)?.langgraph_node;
+
+      if (event.event === 'on_chat_model_stream' && nodeName !== 'classify') {
+        const chunk = event.data.chunk as AIMessageChunk;
+        let text = '';
+        if (typeof chunk.content === 'string') {
+          text = chunk.content;
+        } else if (Array.isArray(chunk.content)) {
+          text =
+            (chunk.content as Array<{ type: string; text?: string }>).find(
+              b => b.type === 'text',
+            )?.text ?? '';
+        }
+        if (text) {
+          accumulatedText += text;
+          yield { type: 'token', text };
+        }
+      }
+
+      // Collect token usage from agent LLM calls (not the classifier)
+      if (event.event === 'on_chat_model_end' && nodeName !== 'classify') {
+        const usage = (event.data.output as AIMessage)?.usage_metadata;
+        if (usage) {
+          inputTokens += usage.input_tokens ?? 0;
+          outputTokens += usage.output_tokens ?? 0;
+        }
+      }
+    }
+
+    this.logger.log(
+      `[${model}] tokens — input: ${inputTokens}, output: ${outputTokens}, total: ${inputTokens + outputTokens}`,
+    );
+
+    // Check if the library subgraph paused at a destructive tool interrupt
+    const finalState = await graph.getState(config);
+    const interrupts = finalState.tasks.flatMap(t => t.interrupts ?? []);
+
+    if (interrupts.length > 0) {
+      const iv = interrupts[0].value as InterruptValue;
+      // If the LLM produced no visible text before the interrupt, inject the
+      // confirmation prompt so the message bubble is never empty
+      if (!accumulatedText) {
+        const confirmMsg =
+          lang === 'he'
+            ? 'רגע לפני שמבצעים — האם אתה בטוח שברצונך למחוק שיר זה?'
+            : 'Just to confirm — are you sure you want to delete this song?';
+        yield { type: 'token', text: confirmMsg };
+      }
+      yield { type: 'interrupt', threadId: activeThreadId, tool: iv.tool, args: iv.args };
+      return;
+    }
+
+    // Run output guardrail on the full accumulated text
+    const toolCallCount =
+      (finalState.values as { messages?: BaseMessage[] }).messages?.filter(
+        (m: { _getType?: () => string }) => m._getType?.() === 'tool',
+      ).length ?? 0;
+    const finalReply = this.guardrails.checkOutput(accumulatedText, toolCallCount);
+
+    yield { type: 'done', structuredData: runContext.structuredData, finalReply };
   }
 }

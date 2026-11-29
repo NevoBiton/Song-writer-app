@@ -14,6 +14,7 @@ import { GatewayModule } from './gateway/gateway.module';
 import { FriendsModule } from './friends/friends.module';
 import { CollaborationModule } from './collaboration/collaboration.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { WellKnownModule } from './well-known/well-known.module';
 
 @Module({
   imports: [
@@ -50,6 +51,7 @@ import { NotificationsModule } from './notifications/notifications.module';
     NotificationsModule,
     FriendsModule,
     CollaborationModule,
+    WellKnownModule,
   ],
   controllers: [AppController],
   providers: [

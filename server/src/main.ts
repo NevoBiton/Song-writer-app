@@ -8,7 +8,7 @@ if (!globalThis.crypto) {
 }
 
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
+import { ValidationPipe, RequestMethod } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { WINSTON_MODULE_NEST_PROVIDER } from 'nest-winston';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
@@ -31,8 +31,11 @@ async function bootstrap() {
   // CORS
   app.enableCors({ origin: allowedOrigin, credentials: true });
 
-  // Global route prefix
-  app.setGlobalPrefix('api');
+  // Global route prefix — exclude /.well-known so the A2A Agent Card is
+  // served at the standard path without the /api prefix.
+  app.setGlobalPrefix('api', {
+    exclude: [{ path: '.well-known/(.*)', method: RequestMethod.GET }],
+  });
 
   // DTO validation
   app.useGlobalPipes(

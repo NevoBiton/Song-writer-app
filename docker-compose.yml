@@ -1,6 +1,17 @@
 name: wordchord
 
 services:
+  litellm-db:
+    container_name: litellm-db
+    image: postgres:16
+    environment:
+      POSTGRES_DB: litellm
+      POSTGRES_USER: litellm
+      POSTGRES_PASSWORD: litellm
+    volumes:
+      - litellm_pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
   litellm:
     container_name: litellm
     image: ghcr.io/berriai/litellm:main-latest
@@ -13,4 +24,10 @@ services:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
       - OPENAI_API_KEY=${OPENAI_API_KEY}
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY}
+      - DATABASE_URL=postgresql://litellm:litellm@litellm-db:5432/litellm
+    depends_on:
+      - litellm-db
     restart: unless-stopped
+
+volumes:
+  litellm_pgdata:

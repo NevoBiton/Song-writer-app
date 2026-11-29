@@ -19,6 +19,7 @@ import { KnowledgeService } from "./knowledge.service";
 import { SearchKnowledgeTool } from "./tools/search-knowledge.tool";
 import { SkillsService } from "./skills.service";
 import { GraphService } from "./graph.service";
+import { OrchestratorService } from "./orchestrator.service";
 
 @Module({
   imports: [AuthModule, SongsModule],
@@ -26,6 +27,7 @@ import { GraphService } from "./graph.service";
   providers: [
     AgentService,
     GraphService,
+    OrchestratorService,
     GuardrailsService,
     SkillsService,
     EmbeddingService,

@@ -9,6 +9,8 @@ import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { AgentSongListCard, SongItem } from './AgentSongListCard';
 
+const BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
+
 interface SongListData {
   type: 'song_list';
   songs: SongItem[];
@@ -29,6 +31,11 @@ interface Message {
   content: string;
   data?: StructuredData;
 }
+
+type AgentStreamEvent =
+  | { type: 'token'; text: string }
+  | { type: 'interrupt'; threadId: string; tool: string; args: Record<string, unknown> }
+  | { type: 'done'; structuredData?: StructuredData; finalReply: string };
 
 const MODELS = [
   { id: 'claude-haiku-4-5', label: 'Claude' },
@@ -85,45 +92,138 @@ export function ChatWidget() {
     if (isOpen) setTimeout(() => textareaRef.current?.focus(), 100);
   }, [isOpen]);
 
+  /**
+   * Sends a new user message using the streaming endpoint.
+   * Tokens appear in the assistant bubble as they arrive.
+   * On stream end, the done event's finalReply replaces the streamed content
+   * (applies output guardrail corrections if any) and attaches structured data.
+   */
   async function sendMessage(text: string) {
     if (!text.trim() || loading) return;
+
     const userMsg: Message = { role: 'user', content: text.trim() };
     const updatedMessages = [...messages, userMsg];
     setMessages(updatedMessages);
     setInput('');
     setLoading(true);
+
+    // Add an empty assistant message placeholder — tokens stream into it
+    setMessages(prev => [...prev, { role: 'assistant', content: '' }]);
+
     try {
-      const { data } = await api.post<{ reply: string; data?: StructuredData }>('/agent/chat', {
-        messages: updatedMessages,
-        lang: uiLang,
-        model,
+      const authToken =
+        localStorage.getItem('auth_token') || sessionStorage.getItem('auth_token');
+
+      const response = await fetch(`${BASE_URL}/agent/chat/stream`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ messages: updatedMessages, lang: uiLang, model }),
       });
-      setMessages(prev => [...prev, { role: 'assistant', content: data.reply, data: data.data }]);
-      if (data.data?.type === 'awaiting_approval') {
-        setPendingApproval(data.data);
+
+      if (!response.ok || !response.body) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        // SSE events are separated by double newlines
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop() ?? '';
+
+        for (const part of parts) {
+          if (!part.startsWith('data: ')) continue;
+          try {
+            const event = JSON.parse(part.slice(6)) as AgentStreamEvent;
+
+            if (event.type === 'token') {
+              setMessages(prev => {
+                const updated = [...prev];
+                updated[updated.length - 1] = {
+                  ...updated[updated.length - 1],
+                  content: updated[updated.length - 1].content + event.text,
+                };
+                return updated;
+              });
+            } else if (event.type === 'done') {
+              // Replace streamed content with guardrail-checked final reply
+              // and attach any structured data (song list card, etc.)
+              setMessages(prev => {
+                const updated = [...prev];
+                updated[updated.length - 1] = {
+                  ...updated[updated.length - 1],
+                  content: event.finalReply,
+                  data: event.structuredData,
+                };
+                return updated;
+              });
+            } else if (event.type === 'interrupt') {
+              const approval: AwaitingApprovalData = {
+                type: 'awaiting_approval',
+                threadId: event.threadId,
+                tool: event.tool,
+                args: event.args,
+              };
+              setMessages(prev => {
+                const updated = [...prev];
+                updated[updated.length - 1] = {
+                  ...updated[updated.length - 1],
+                  data: approval,
+                };
+                return updated;
+              });
+              setPendingApproval(approval);
+            }
+          } catch {
+            // Malformed SSE chunk — skip
+          }
+        }
       }
     } catch {
       toast.error(t.agentError);
+      // Remove the empty assistant placeholder on hard failure
+      setMessages(prev => prev.slice(0, -1));
     } finally {
       setLoading(false);
       setTimeout(() => textareaRef.current?.focus(), 50);
     }
   }
 
+  /**
+   * Resumes a paused graph after a HitL interrupt.
+   * Uses the non-streaming endpoint — the resume response is a single short
+   * confirmation message, so streaming provides no meaningful UX benefit here.
+   */
   async function resume(confirmed: boolean) {
     if (!pendingApproval || loading) return;
     const approval = pendingApproval;
     setPendingApproval(null);
     setLoading(true);
     try {
-      const { data } = await api.post<{ reply: string; data?: StructuredData }>('/agent/chat', {
-        messages,
-        lang: uiLang,
-        model,
-        threadId: approval.threadId,
-        resume: confirmed,
-      });
-      setMessages(prev => [...prev, { role: 'assistant', content: data.reply, data: data.data }]);
+      const { data } = await api.post<{ reply: string; data?: StructuredData }>(
+        '/agent/chat',
+        {
+          messages,
+          lang: uiLang,
+          model,
+          threadId: approval.threadId,
+          resume: confirmed,
+        },
+      );
+      setMessages(prev => [
+        ...prev,
+        { role: 'assistant', content: data.reply, data: data.data },
+      ]);
     } catch {
       toast.error(t.agentError);
     } finally {
