@@ -36,6 +36,7 @@ import { AdminModule } from './admin/admin.module';
         LANGCHAIN_API_KEY: Joi.string().optional(),
         LANGCHAIN_PROJECT: Joi.string().optional(),
         VOYAGE_API_KEY: Joi.string().optional(),
+        VOYAGE_ENABLED: Joi.string().optional(),
         LITELLM_MASTER_KEY: Joi.string().optional(),
         LITELLM_PROXY_URL: Joi.string().optional(),
         OPENAI_API_KEY: Joi.string().optional(),

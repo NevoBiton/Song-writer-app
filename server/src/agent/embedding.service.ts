@@ -8,21 +8,29 @@ import { DatabaseService } from '../database/database.service';
 export class EmbeddingService implements OnModuleInit {
   private readonly logger = new Logger(EmbeddingService.name);
   private vectorStore: PGVectorStore;
-  private readonly voyageEmbeddings: VoyageEmbeddings;
+  private readonly voyageEmbeddings?: VoyageEmbeddings;
+  private readonly voyageEnabled: boolean;
 
   constructor(
     private readonly config: ConfigService,
     private readonly db: DatabaseService,
   ) {
-    this.voyageEmbeddings = new VoyageEmbeddings({
-      apiKey: this.config.get<string>('VOYAGE_API_KEY'),
-      modelName: 'voyage-3',
-    });
+    this.voyageEnabled = this.config.get<string>('VOYAGE_ENABLED') === 'true';
+    if (this.voyageEnabled) {
+      this.voyageEmbeddings = new VoyageEmbeddings({
+        apiKey: this.config.get<string>('VOYAGE_API_KEY'),
+        modelName: 'voyage-3',
+      });
+    }
   }
 
   async onModuleInit() {
+    if (!this.voyageEnabled) {
+      this.logger.log('EmbeddingService: Voyage AI disabled (VOYAGE_ENABLED != true), skipping init');
+      return;
+    }
     // PGVectorStore creates and manages the song_embeddings table automatically
-    this.vectorStore = await PGVectorStore.initialize(this.voyageEmbeddings, {
+    this.vectorStore = await PGVectorStore.initialize(this.voyageEmbeddings!, {
       pool: this.db.pool,
       tableName: 'song_embeddings',
       columns: {
@@ -43,6 +51,7 @@ export class EmbeddingService implements OnModuleInit {
     artist?: string | null,
     key?: string | null,
   ): Promise<void> {
+    if (!this.voyageEnabled) return;
     try {
       const content = [title, artist, key].filter(Boolean).join(' ');
       await this.vectorStore.delete({ ids: [songId] });
@@ -61,6 +70,7 @@ export class EmbeddingService implements OnModuleInit {
    * Filters by userId so users only see their own songs.
    */
   async searchSimilar(userId: string, query: string, limit = 5): Promise<string[]> {
+    if (!this.voyageEnabled) return [];
     const results = await this.vectorStore.similaritySearch(query, limit, { userId });
     return results.map(r => r.metadata.songId as string);
   }
