@@ -14,21 +14,29 @@ const SIMILARITY_THRESHOLD = 0.5;
 export class SkillsService implements OnModuleInit {
   private readonly logger = new Logger(SkillsService.name);
   private vectorStore: PGVectorStore;
-  private readonly voyageEmbeddings: VoyageEmbeddings;
+  private readonly voyageEmbeddings?: VoyageEmbeddings;
+  private readonly voyageEnabled: boolean;
   private readonly skillBodies = new Map<string, string>();
 
   constructor(
     private readonly config: ConfigService,
     private readonly db: DatabaseService,
   ) {
-    this.voyageEmbeddings = new VoyageEmbeddings({
-      apiKey: this.config.get<string>('VOYAGE_API_KEY'),
-      modelName: 'voyage-3',
-    });
+    this.voyageEnabled = this.config.get<string>('VOYAGE_ENABLED') === 'true';
+    if (this.voyageEnabled) {
+      this.voyageEmbeddings = new VoyageEmbeddings({
+        apiKey: this.config.get<string>('VOYAGE_API_KEY'),
+        modelName: 'voyage-3',
+      });
+    }
   }
 
   async onModuleInit() {
-    this.vectorStore = await PGVectorStore.initialize(this.voyageEmbeddings, {
+    if (!this.voyageEnabled) {
+      this.logger.log('SkillsService: Voyage AI disabled (VOYAGE_ENABLED != true), skipping init');
+      return;
+    }
+    this.vectorStore = await PGVectorStore.initialize(this.voyageEmbeddings!, {
       pool: this.db.pool,
       tableName: 'skill_embeddings',
       columns: {
@@ -108,6 +116,7 @@ export class SkillsService implements OnModuleInit {
    * Returns the skill's prompt injection body if confident, or "" if no match.
    */
   async detect(message: string): Promise<string> {
+    if (!this.voyageEnabled) return '';
     const results = await this.vectorStore.similaritySearchWithScore(message, 1);
     if (results.length === 0) return '';
 

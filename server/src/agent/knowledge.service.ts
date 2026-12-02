@@ -11,20 +11,28 @@ import { DatabaseService } from '../database/database.service';
 export class KnowledgeService implements OnModuleInit {
   private readonly logger = new Logger(KnowledgeService.name);
   private vectorStore: PGVectorStore;
-  private readonly voyageEmbeddings: VoyageEmbeddings;
+  private readonly voyageEmbeddings?: VoyageEmbeddings;
+  private readonly voyageEnabled: boolean;
 
   constructor(
     private readonly config: ConfigService,
     private readonly db: DatabaseService,
   ) {
-    this.voyageEmbeddings = new VoyageEmbeddings({
-      apiKey: this.config.get<string>('VOYAGE_API_KEY'),
-      modelName: 'voyage-3',
-    });
+    this.voyageEnabled = this.config.get<string>('VOYAGE_ENABLED') === 'true';
+    if (this.voyageEnabled) {
+      this.voyageEmbeddings = new VoyageEmbeddings({
+        apiKey: this.config.get<string>('VOYAGE_API_KEY'),
+        modelName: 'voyage-3',
+      });
+    }
   }
 
   async onModuleInit() {
-    this.vectorStore = await PGVectorStore.initialize(this.voyageEmbeddings, {
+    if (!this.voyageEnabled) {
+      this.logger.log('KnowledgeService: Voyage AI disabled (VOYAGE_ENABLED != true), skipping init');
+      return;
+    }
+    this.vectorStore = await PGVectorStore.initialize(this.voyageEmbeddings!, {
       pool: this.db.pool,
       tableName: 'knowledge_embeddings',
       columns: {
@@ -73,6 +81,7 @@ export class KnowledgeService implements OnModuleInit {
   }
 
   async search(query: string, limit = 5): Promise<string[]> {
+    if (!this.voyageEnabled) return [];
     const results = await this.vectorStore.similaritySearch(query, limit);
     return results.map(r => r.pageContent);
   }
