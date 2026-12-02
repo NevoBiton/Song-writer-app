@@ -14,6 +14,8 @@ import { GatewayModule } from './gateway/gateway.module';
 import { FriendsModule } from './friends/friends.module';
 import { CollaborationModule } from './collaboration/collaboration.module';
 import { NotificationsModule } from './notifications/notifications.module';
+import { WellKnownModule } from './well-known/well-known.module';
+import { AdminModule } from './admin/admin.module';
 
 @Module({
   imports: [
@@ -30,6 +32,14 @@ import { NotificationsModule } from './notifications/notifications.module';
         ALLOWED_ORIGIN: Joi.string().optional(),
         NODE_ENV: Joi.string().optional(),
         ANTHROPIC_API_KEY: Joi.string().optional(),
+        LANGCHAIN_TRACING_V2: Joi.string().optional(),
+        LANGCHAIN_API_KEY: Joi.string().optional(),
+        LANGCHAIN_PROJECT: Joi.string().optional(),
+        VOYAGE_API_KEY: Joi.string().optional(),
+        LITELLM_MASTER_KEY: Joi.string().optional(),
+        LITELLM_PROXY_URL: Joi.string().optional(),
+        OPENAI_API_KEY: Joi.string().optional(),
+        ADMIN_EMAIL: Joi.string().email().optional(),
       }),
     }),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
@@ -43,6 +53,8 @@ import { NotificationsModule } from './notifications/notifications.module';
     NotificationsModule,
     FriendsModule,
     CollaborationModule,
+    WellKnownModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [

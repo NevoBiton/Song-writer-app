@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN IF NOT EXISTS "agent_enabled" boolean DEFAULT false NOT NULL;

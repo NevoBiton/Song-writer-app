@@ -13,7 +13,7 @@ import { GoogleAuthDto } from './dto/google-auth.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 
-type UserPayload = { id: string; email: string; username: string; avatar: string | null };
+type UserPayload = { id: string; email: string; username: string; avatar: string | null; agentEnabled: boolean };
 
 @Injectable()
 export class AuthService {
@@ -51,8 +51,8 @@ export class AuthService {
     return this.jwtService.sign({ sub: userId });
   }
 
-  private toUserPayload(user: { id: string; email: string; username: string; avatar: string | null }): UserPayload {
-    return { id: user.id, email: user.email, username: user.username, avatar: user.avatar };
+  private toUserPayload(user: { id: string; email: string; username: string; avatar: string | null; agentEnabled: boolean }): UserPayload {
+    return { id: user.id, email: user.email, username: user.username, avatar: user.avatar, agentEnabled: user.agentEnabled };
   }
 
   async register(dto: RegisterDto) {

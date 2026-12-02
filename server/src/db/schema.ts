@@ -8,6 +8,7 @@ export const users = pgTable('users', {
   googleId: text('google_id').unique(),           // nullable — only set for Google OAuth users
   avatar: text('avatar'),
   emailConfirmed: boolean('email_confirmed').default(true).notNull(), // default true so existing users aren't locked out
+  agentEnabled: boolean('agent_enabled').default(false).notNull(),   // feature flag — toggle via PATCH /api/admin/users/:id/agent
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -156,3 +157,15 @@ export const notifications = pgTable('notifications', {
 });
 
 export type Notification = typeof notifications.$inferSelect;
+
+// ─── Agent Memory ─────────────────────────────────────────────────────────────
+
+export const agentMemory = pgTable('agent_memory', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull(),
+  key: text('key').notNull(),
+  value: text('value').notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export type AgentMemory = typeof agentMemory.$inferSelect;
