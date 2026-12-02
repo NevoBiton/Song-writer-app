@@ -8,7 +8,7 @@ import {
 import { toolsCondition } from '@langchain/langgraph/prebuilt';
 import { AIMessage, ToolMessage, SystemMessage } from '@langchain/core/messages';
 import { DynamicStructuredTool } from '@langchain/core/tools';
-import { ChatOpenAI } from '@langchain/openai';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 
 /** Tools that require explicit user confirmation before execution. */
 export const DESTRUCTIVE_TOOLS = new Set(['delete_song']);
@@ -37,13 +37,13 @@ export class GraphService {
    *    block so the static prefix is cached for 5 minutes, cutting ~80% of
    *    input tokens on follow-up messages in the same session.
    */
-  build(llm: ChatOpenAI, tools: DynamicStructuredTool[], systemPrompt: string) {
+  build(llm: BaseChatModel, tools: DynamicStructuredTool[], systemPrompt: string) {
     const logger = this.logger;
     const toolsMap = new Map(tools.map(t => [t.name, t]));
 
     // Retry wrapper — handles transient 429/5xx from the LLM provider
     const llmWithTools = llm
-      .bindTools(tools)
+      .bindTools!(tools)
       .withRetry({
         stopAfterAttempt: 3,
         onFailedAttempt: (err: Error) =>

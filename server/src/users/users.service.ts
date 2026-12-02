@@ -22,7 +22,7 @@ export class UsersService {
   async getProfile(userId: string) {
     const [user] = await this.db.db.select().from(users).where(eq(users.id, userId));
     if (!user) throw new NotFoundException('User not found');
-    return { id: user.id, email: user.email, username: user.username, avatar: user.avatar };
+    return { id: user.id, email: user.email, username: user.username, avatar: user.avatar, agentEnabled: user.agentEnabled };
   }
 
   async updateProfile(userId: string, dto: UpdateProfileDto) {

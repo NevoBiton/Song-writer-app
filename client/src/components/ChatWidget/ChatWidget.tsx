@@ -59,6 +59,10 @@ const SUGGESTED_HE = [
 export function ChatWidget() {
   const { t, uiLang } = useUILanguage();
   const { user } = useAuth();
+
+  // Agent is a permissioned feature. Enable per user via PATCH /api/admin/users/:id/agent
+  if (!user?.agentEnabled) return null;
+
   const isRtl = uiLang === 'he';
   const displayName = user?.username || user?.email?.split('@')[0] || 'User';
   const avatarUrl = getAvatarUrl(user?.avatar, displayName);
@@ -241,9 +245,14 @@ export function ChatWidget() {
 
   return (
     <div ref={widgetRef} className="fixed bottom-6 left-6 z-50 flex flex-col items-start gap-3">
-      {/* Popover */}
-      {isOpen && (
-        <div className="w-80 sm:w-96 h-[480px] bg-card border border-border rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+      {/* Popover — always rendered, animated in/out */}
+      <div
+        className={`w-80 sm:w-96 h-[480px] bg-card border border-border rounded-2xl shadow-2xl flex flex-col overflow-hidden transition-all duration-300 ease-out origin-bottom-left ${
+          isOpen
+            ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto'
+            : 'opacity-0 scale-95 translate-y-3 pointer-events-none select-none'
+        }`}
+      >
           {/* Header */}
           <div className="flex items-center justify-between px-4 py-3 border-b border-border flex-shrink-0">
             <div className="flex items-center gap-2">
@@ -390,16 +399,17 @@ export function ChatWidget() {
               </Button>
             </div>
           </div>
-        </div>
-      )}
+      </div>
 
-      {/* Trigger button */}
+      {/* Trigger button — icon-only on mobile/tablet, full pill on desktop */}
       <button
         onClick={() => setIsOpen(o => !o)}
-        className="flex items-center gap-2 bg-amber-400 hover:bg-amber-500 text-gray-900 rounded-full shadow-lg px-4 py-2.5 transition-all hover:scale-105 active:scale-95 font-semibold text-sm"
+        className="flex items-center justify-center gap-2 bg-amber-400 hover:bg-amber-500 text-gray-900 rounded-full shadow-lg transition-all hover:scale-105 active:scale-95 font-semibold text-sm
+          w-11 h-11 p-0
+          md:w-auto md:h-auto md:px-4 md:py-2.5"
       >
         {isOpen ? <X className="w-4 h-4 flex-shrink-0" /> : <Bot className="w-4 h-4 flex-shrink-0" />}
-        <span>{t.agentTitle}</span>
+        <span className="hidden md:inline">{t.agentTitle}</span>
       </button>
     </div>
   );

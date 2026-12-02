@@ -1,6 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ChatOpenAI } from '@langchain/openai';
+import { ChatAnthropic } from '@langchain/anthropic';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { Command, INTERRUPT, isInterrupted } from '@langchain/langgraph';
 import { HumanMessage, AIMessage, AIMessageChunk, BaseMessage } from '@langchain/core/messages';
 import { eq, desc } from 'drizzle-orm';
@@ -27,8 +29,6 @@ export interface ChatResult {
 @Injectable()
 export class AgentService {
   private readonly logger = new Logger(AgentService.name);
-  private readonly proxyUrl: string;
-  private readonly masterKey: string;
 
   constructor(
     private readonly config: ConfigService,
@@ -37,16 +37,33 @@ export class AgentService {
     private readonly guardrails: GuardrailsService,
     private readonly skills: SkillsService,
     private readonly orchestratorService: OrchestratorService,
-  ) {
-    this.proxyUrl = this.config.get<string>('LITELLM_PROXY_URL') ?? 'http://localhost:4000';
-    this.masterKey = this.config.get<string>('LITELLM_MASTER_KEY') ?? 'sk-wordchord-local';
-  }
+  ) {}
 
-  private buildLlm(model: SupportedModel): ChatOpenAI {
+  // TODO: When LiteLLM is deployed in production, remove the direct-API fallback
+  // and keep only the proxy branch. Delete the if/else, keep the ChatOpenAI block.
+  private buildLlm(model: SupportedModel): BaseChatModel {
+    const proxyUrl = this.config.get<string>('LITELLM_PROXY_URL');
+
+    if (proxyUrl) {
+      // LiteLLM proxy configured — route all models through it (local dev)
+      return new ChatOpenAI({
+        modelName: model,
+        apiKey: this.config.get<string>('LITELLM_MASTER_KEY') ?? 'sk-wordchord-local',
+        configuration: { baseURL: proxyUrl },
+      });
+    }
+
+    // No LiteLLM proxy — call providers directly (production on Render)
+    if (model.startsWith('claude')) {
+      return new ChatAnthropic({
+        modelName: model,
+        apiKey: this.config.get<string>('ANTHROPIC_API_KEY') ?? '',
+      });
+    }
+
     return new ChatOpenAI({
       modelName: model,
-      apiKey: this.masterKey,
-      configuration: { baseURL: this.proxyUrl },
+      apiKey: this.config.get<string>('OPENAI_API_KEY') ?? '',
     });
   }
 
@@ -62,10 +79,15 @@ export class AgentService {
     skipSkillDetection = false,
   ) {
     const [user] = await this.db.db
-      .select({ username: users.username })
+      .select({ username: users.username, agentEnabled: users.agentEnabled })
       .from(users)
       .where(eq(users.id, userId));
-    const username = user?.username ?? 'there';
+
+    if (!user?.agentEnabled) {
+      throw new ForbiddenException('Agent access is not enabled for your account.');
+    }
+
+    const username = user.username;
 
     const memories = await this.db.db
       .select()

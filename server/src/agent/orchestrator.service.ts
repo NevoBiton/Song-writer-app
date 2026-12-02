@@ -9,7 +9,7 @@ import {
 } from '@langchain/langgraph';
 import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { DynamicStructuredTool } from '@langchain/core/tools';
-import { ChatOpenAI } from '@langchain/openai';
+import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { GraphService } from './graph.service';
 
 /**
@@ -54,7 +54,7 @@ export class OrchestratorService {
    * LibraryAgent, which also has music knowledge built into its system prompt.
    */
   build(
-    llm: ChatOpenAI,
+    llm: BaseChatModel,
     tools: DynamicStructuredTool[],
     librarySystemPrompt: string,
   ) {

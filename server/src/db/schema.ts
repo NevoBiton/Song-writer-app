@@ -8,6 +8,7 @@ export const users = pgTable('users', {
   googleId: text('google_id').unique(),           // nullable — only set for Google OAuth users
   avatar: text('avatar'),
   emailConfirmed: boolean('email_confirmed').default(true).notNull(), // default true so existing users aren't locked out
+  agentEnabled: boolean('agent_enabled').default(false).notNull(),   // feature flag — toggle via PATCH /api/admin/users/:id/agent
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

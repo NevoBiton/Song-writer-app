@@ -15,6 +15,7 @@ import { FriendsModule } from './friends/friends.module';
 import { CollaborationModule } from './collaboration/collaboration.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { WellKnownModule } from './well-known/well-known.module';
+import { AdminModule } from './admin/admin.module';
 
 @Module({
   imports: [
@@ -38,6 +39,7 @@ import { WellKnownModule } from './well-known/well-known.module';
         LITELLM_MASTER_KEY: Joi.string().optional(),
         LITELLM_PROXY_URL: Joi.string().optional(),
         OPENAI_API_KEY: Joi.string().optional(),
+        ADMIN_EMAIL: Joi.string().email().optional(),
       }),
     }),
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 100 }]),
@@ -52,6 +54,7 @@ import { WellKnownModule } from './well-known/well-known.module';
     FriendsModule,
     CollaborationModule,
     WellKnownModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [
